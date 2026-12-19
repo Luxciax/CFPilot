@@ -111,6 +111,7 @@ export type ProxyMode = 'only' | 'global' | 'fallback' | 'smart'
 export type ProxyKind = 'direct' | 'socks5' | 'http' | 'https'
 
 export interface UserConfig {
+  fixedExits?: import('./fixed-exits').FixedExit[]
   /** VLESS UUID */
   uuid: string
   /** Trojan 密码（明文，仅用于生成订阅） */

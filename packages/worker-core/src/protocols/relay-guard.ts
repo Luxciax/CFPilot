@@ -28,6 +28,7 @@ export type OutboundVia =
   | 'socks5'
   | 'http'
   | 'https'
+  | 'ss'
   | undefined
 
 /** 内置反代按 SNI 转发，只有这些端口的目标适用 */

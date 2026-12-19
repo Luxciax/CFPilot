@@ -15,9 +15,10 @@
  *     表现为全部 -1。订阅侧已用 extra 的 noGRPCHeader 关闭该伪装。
  * 因此默认订阅用 packet-up；stream-one 保留给自定义域名且已开启 gRPC 的部署。
  */
-import type { UserConfig } from '../types'
+import { binding, type InboundConfig } from '../fixed-exits'
+import { openExit } from '../outbound/shadowsocks'
 import { ByteStream } from './stream'
-import { parseVless, parseVlessBuffer, validateVlessHeader, vlessAuthFailed, VLESS_COMMAND_TCP, type VlessHeader } from './vless'
+import { parseVless, parseVlessBuffer, validateVlessHeader, vlessAuthFailed, VLESS_COMMAND_TCP, VLESS_COMMAND_UDP, type VlessHeader } from './vless'
 import type { DialResult, ProxyEndpoint } from '../outbound/dial'
 import { relay, TrafficMeter } from '../budget'
 import { readBodyLimited } from '../util'
@@ -587,9 +588,19 @@ function buildVlessResponseHeader(): Uint8Array {
   return new Uint8Array([0, 0])
 }
 
+function supportsTarget(config: InboundConfig, header: VlessHeader) {
+  return header.command === VLESS_COMMAND_TCP || (!!config[binding] && header.command === VLESS_COMMAND_UDP && header.port === 53)
+}
+
+function dialBound(config: InboundConfig, header: VlessHeader, ordinary: () => Promise<DialResult>) {
+  const exit = config[binding]
+  if (!exit) return ordinary()
+  return openExit(exit, header.command === VLESS_COMMAND_TCP ? header.hostname : '1.1.1.1', header.port, config.dialConnectMs)
+}
+
 async function ensureDial(
   session: XhttpSession,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[]
 ): Promise<DialResult> {
   if (session.dialResult) return session.dialResult
@@ -597,13 +608,13 @@ async function ensureDial(
     const header = session.header
     if (!header) throw new Error('VLESS 头未到达')
     session.targetLabel = `${header.hostname}:${header.port}`
-    session.dialPromise = dial(
+    session.dialPromise = dialBound(config, header, () => dial(
       buildDialOptions(config, { hostname: header.hostname, port: header.port }, proxies, {
         onFailure: (failure) => {
           recordXhttpDiagnostics(session.targetLabel, failure, `XHTTP 出站失败（${failure.candidate}）：${failure.message}`)
         },
       })
-    )
+    ))
       .then((result) => {
         // ⚠️ 会话可能在下行 GET 取消 / 客户端断开时已经关闭（此时 `session.closed`）。
         // 直接挂到 `dialResult` 上没有意义：`closeSession` 早已执行过，不会再关它。
@@ -686,7 +697,7 @@ async function pumpUplink(session: XhttpSession, dialResult: DialResult): Promis
 /** packet-up 上行分包（短 POST，完整 body） */
 async function handlePacketUpChunk(
   request: Request,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[],
   sessionId: string,
   seq: number
@@ -755,10 +766,10 @@ async function handlePacketUpChunk(
       recordXhttpDiagnostics(sessionId, { kind: 'header-unsupported', message: reject, candidate: '' }, '协议头不支持：' + reject)
       return null
     }
-    if (parsed.header.command !== VLESS_COMMAND_TCP) {
+    if (!supportsTarget(config, parsed.header)) {
       closeSession(sessionId, session)
       recordXhttpDiagnostics(sessionId, { kind: 'udp-unsupported', message: 'XHTTP 暂不支持 UDP', candidate: '' }, 'UDP 命令不受支持')
-      return null
+      return config[binding] ? new Response(null, { status: 403 }) : null
     }
     publishHeader(session, parsed.header)
     session.targetLabel = `${parsed.header.hostname}:${parsed.header.port}`
@@ -815,7 +826,7 @@ async function handlePacketUpChunk(
 /** packet-up 下行（GET 长流） */
 async function handleSessionDownlink(
   request: Request,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[],
   sessionId: string
 ): Promise<Response | null> {
@@ -906,7 +917,8 @@ async function handleSessionDownlink(
               'XHTTP 出站不可用'
             )
             cleanup()
-            controller.close()
+            if (config[binding]) controller.error(Error('固定出口连接失败'))
+            else controller.close()
             return
           }
           // await 期间客户端可能已取消：此时不能再把这条流当成可用通路。
@@ -979,7 +991,7 @@ async function handleSessionDownlink(
 /** 解析 XHTTP 请求并建立出站连接，返回流式响应 */
 export async function handleXhttp(
   request: Request,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[]
 ): Promise<Response | null> {
   let pathname = '/xhttp'
@@ -994,6 +1006,8 @@ export async function handleXhttp(
     if (request.method !== 'POST') return null
     return await handleStreamOne(request, config, proxies)
   }
+  // NUL 不能出现在合法会话 ID 中，隔离普通会话与各出口的上下行。
+  if (config[binding]) route.sessionId = config[binding].id + '\0' + route.sessionId
   if (route.kind === 'packet-up') {
     if (request.method !== 'POST') return null
     return await handlePacketUpChunk(request, config, proxies, route.sessionId, route.seq)
@@ -1006,7 +1020,7 @@ export async function handleXhttp(
 /** stream-one：单请求全双工（保留给自定义域名 + gRPC 已启用的部署） */
 async function handleStreamOne(
   request: Request,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[]
 ): Promise<Response | null> {
   const body = request.body
@@ -1034,7 +1048,7 @@ async function handleStreamOne(
     recordXhttpDiagnostics(`${parsed.header.hostname}:${parsed.header.port}`, { kind: 'header-unsupported', message: reject, candidate: '' }, '协议头不支持：' + reject)
     return null
   }
-  if (parsed.header.command !== VLESS_COMMAND_TCP) {
+  if (!supportsTarget(config, parsed.header)) {
     // 必须显式取消剩余请求体。
     //
     // `parseVless()` 结尾调用了 `stream.release()`，把 body 的 reader 交到了
@@ -1043,7 +1057,7 @@ async function handleStreamOne(
     // ⚠️ 不能写成 `body.cancel()`（reader 已锁定），必须取消 release() 出来的流。
     await parsed.payload.cancel('unsupported UDP')
     recordXhttpDiagnostics(`${parsed.header.hostname}:${parsed.header.port}`, { kind: 'udp-unsupported', message: 'XHTTP 暂不支持 UDP', candidate: '' }, 'UDP 命令不受支持')
-    return null
+    return config[binding] ? new Response(null, { status: 403 }) : null
   }
 
   // ⚠️ 铁律 10：协议响应头必须在**出站建连之前**回。
@@ -1053,7 +1067,7 @@ async function handleStreamOne(
   const header = new Uint8Array([0, 0])
 
   let dialResult: DialResult | null = null
-  const dialPromise: Promise<DialResult> = dial(
+  const dialPromise: Promise<DialResult> = dialBound(config, parsed.header, () => dial(
     buildDialOptions(config, { hostname: parsed.header.hostname, port: parsed.header.port }, proxies, {
       onFailure: (failure) => {
         recordXhttpDiagnostics(
@@ -1063,7 +1077,7 @@ async function handleStreamOne(
         )
       },
     })
-  ).catch((err) => {
+  )).catch((err) => {
     // 出站失败：留痕 + 取消上行，绝不把内部错误回显给未鉴权者（铁律 33）。
     // 真正的失败处理在响应流的 pull 里（关闭流），这里只做清理。
     recordXhttpDiagnostics(
@@ -1231,7 +1245,10 @@ async function handleStreamOne(
         try {
           dialResult = await dialPromise
         } catch {
-          // dialPromise 的 catch 已留痕并取消上行，这里正常收尾即可
+          if (config[binding]) {
+            controller.error(Error('固定出口连接失败'))
+            return
+          }
           try {
             controller.close()
           } catch {

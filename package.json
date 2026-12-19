@@ -30,7 +30,6 @@
     "node": ">=20.10.0"
   },
   "scripts": {
-    "fixed-exits": "node scripts/fixed-exits.mjs",
     "build": "npm run build --workspaces --if-present && node scripts/make-pages-zip.mjs",
     "zip:pages": "node scripts/make-pages-zip.mjs",
     "check:geosite": "node scripts/check-geosite.mjs",

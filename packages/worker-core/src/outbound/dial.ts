@@ -229,7 +229,7 @@ export interface DialOptions {
 export interface DialResult {
   readable: ReadableStream<Uint8Array>
   writable: WritableStream<Uint8Array>
-  via: 'direct' | 'nat64' | 'socks5' | 'http' | 'https'
+  via: 'direct' | 'nat64' | 'socks5' | 'http' | 'https' | 'ss'
   /** 实际连接到的落地地址（代理场景为代理地址） */
   endpoint: string
   /** 本次连接是否经过第三方反代入口（用于上层识别 TLS 致命告警 / 假活熔断与成功记忆回写） */

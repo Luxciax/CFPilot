@@ -75,6 +75,7 @@ const EXPORTABLE: ReadonlyArray<keyof UserConfig> = [
 
 /** 永远不导出的字段（用于生成 omitted 说明） */
 const NEVER_EXPORT: ReadonlyArray<{ field: keyof UserConfig; reason: string }> = [
+  { field: 'fixedExits', reason: '固定出口凭据' },
   { field: 'uuid', reason: '入站凭据' },
   { field: 'trojanPassword', reason: '入站凭据' },
   { field: 'wsPath', reason: '实例标识（订阅链接里可见，导出即暴露入口）' },

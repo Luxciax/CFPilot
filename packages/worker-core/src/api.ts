@@ -1,6 +1,8 @@
 /**
  * 面板 REST API
  */
+import { ExitError, publicConfig, publicExit, storedExits, validateExits } from './fixed-exits'
+import { requestProbe } from './exit-probe-rpc'
 import type { Env, UserConfig } from './types'
 import type { Store } from './store'
 import {
@@ -464,6 +466,27 @@ export async function handleApi(
   const authenticated = await verifySession(store, request)
   if (!authenticated) return error('未登录或会话已过期', 401)
 
+  if (path === '/fixed-exits/parse' || path === '/fixed-exits/probe') {
+    if (method !== 'POST') return error('请使用 POST', 405)
+    const parsed = await parseJsonBody<{ id?: string; exit?: unknown }>(request, MAX_CONFIG_BODY)
+    if ('response' in parsed) return parsed.response
+    const body = parsed.value
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return error('请求格式无效', 400)
+    const previous = storedExits((await readFreshConfig(store, config)).fixedExits)
+    try {
+      if (path.endsWith('/parse')) {
+        const [exit] = validateExits([body.exit])
+        return json({ ok: true, exit: publicExit(exit!) })
+      }
+      if ((body.exit !== undefined) === (body.id !== undefined)) return error('请指定 id 或 exit', 400)
+      const exit = body.exit === undefined ? previous.find(e => e.id === body.id) : validateExits([body.exit], previous)[0]
+      if (!exit) return error('未找到固定出口', 404)
+      return json({ ok: true, ...await requestProbe(store, env.DATA_HOST, exit) })
+    } catch (e) {
+      return error(e instanceof ExitError ? e.message : '出口配置无效', 400)
+    }
+  }
+
   // ---- 内核通道检查（面板顶部横幅按钮）----
   //
   // 控制面自己没有「内置内核锚点」的概念（那是桌面版 exe 里的东西），
@@ -547,14 +570,14 @@ export async function handleApi(
     //
     // 绕开 15 秒缓存：否则面板显示的是旧值，保存时又会把别的页面刚改的字段盖回去。
     const fresh = await readFreshConfig(store, config)
-    return json({ ok: true, config: stripFactoryOverlays(fresh) })
+    return json({ ok: true, config: publicConfig(stripFactoryOverlays(fresh)) })
   }
 
   if (path === '/config' && method === 'PUT') {
     const parsed = await parseJsonBody<{ config?: Partial<UserConfig> }>(request, MAX_CONFIG_BODY)
     if ('response' in parsed) return parsed.response
     const body = parsed.value
-    if (!body.config || typeof body.config !== 'object') return error('缺少配置对象', 400)
+    if (!body?.config || typeof body.config !== 'object' || Array.isArray(body.config)) return error('缺少配置对象', 400)
 
     // ⚠️ 先重读 KV 的最新配置，再在它上面合并：
     // ctx.config 是 15 秒缓存的，直接拿它写回会覆盖别的页面刚保存的字段。
@@ -562,6 +585,13 @@ export async function handleApi(
 
     // 后端才是安全边界：前端校验只负责体验，任何值都能绕过前端直接打接口
     const submitted = body.config as Record<string, unknown>
+    if ('fixedExits' in submitted) {
+      try {
+        body.config.fixedExits = validateExits(submitted.fixedExits, storedExits(fresh.fixedExits))
+      } catch (e) {
+        return error(e instanceof ExitError ? e.message : '出口配置无效', 400)
+      }
+    }
     const invalid = validateConfigPatch(submitted)
     if (invalid.length > 0) return error(describeFieldErrors(invalid), 400)
     const merged = stripFactoryOverlays(mergeConfig(fresh, body.config))
@@ -584,7 +614,7 @@ export async function handleApi(
     if (mergedInvalid.length > 0) return error(describeFieldErrors(mergedInvalid), 400)
     await saveConfig(store, merged)
     ctx.onConfigChanged()
-    return json({ ok: true, config: merged })
+    return json({ ok: true, config: publicConfig(merged) })
   }
 
   // ---- 配置导入导出（脱敏）----
@@ -619,7 +649,7 @@ export async function handleApi(
       return json({ ok: true, dryRun: true, diff, count: diff.length })
     }
     if (diff.length === 0) {
-      return json({ ok: true, applied: 0, diff: [], config: fresh })
+      return json({ ok: true, applied: 0, diff: [], config: publicConfig(fresh) })
     }
 
     const merged = mergeConfig(fresh, incoming as Partial<UserConfig>)
@@ -627,7 +657,7 @@ export async function handleApi(
     if (mergedInvalid.length > 0) return error(describeFieldErrors(mergedInvalid), 400)
     await saveConfig(store, merged)
     ctx.onConfigChanged()
-    return json({ ok: true, applied: diff.length, diff, config: merged })
+    return json({ ok: true, applied: diff.length, diff, config: publicConfig(merged) })
   }
 
   if (path === '/ips' && method === 'GET') {

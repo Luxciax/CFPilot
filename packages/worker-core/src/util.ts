@@ -105,7 +105,7 @@ export function truncate(text: string, max: number): string {
  *
  * @returns 正文（可能为空数组）；超限或读取失败返回 `null`
  */
-export async function readBodyLimited(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+export async function readBodyLimited(request: Request | Response, maxBytes: number): Promise<Uint8Array | null> {
   // 先看声明值：能提前拒绝的就不要开始读
   const declared = Number(request.headers.get('content-length') ?? '')
   if (Number.isFinite(declared) && declared > maxBytes) return null

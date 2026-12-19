@@ -137,7 +137,7 @@ export async function socks5Connect(
   }
 }
 
-function encodeSocks5Address(hostname: string, port: number): Uint8Array {
+export function encodeSocks5Address(hostname: string, port: number): Uint8Array {
   // 容错：调用方给的是 `[2606:4700::1]` 时不能整个当域名打包
   // （对端 getaddrinfo 会直接失败），统一剥掉方括号再判形态。
   const host = hostname.replace(/^\[|\]$/g, '')

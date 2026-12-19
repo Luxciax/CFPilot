@@ -20,10 +20,12 @@
  *
  * 实测与设计详见 docs/self-developed-dataplane-design.md。
  */
-import type { UserConfig } from '../types'
+import { binding, type InboundConfig } from '../fixed-exits'
+import { openExit } from '../outbound/shadowsocks'
 import type { ProxyEndpoint } from '../outbound/proxy-pool'
 import { parseVlessBuffer, validateVlessHeader, vlessAuthFailed, VLESS_COMMAND_UDP } from '../protocols/vless'
 import { parseTrojanBuffer, TROJAN_COMMAND_UDP, trojanAuthFailed } from '../protocols/trojan'
+import { trojanDns } from './fixed-dns'
 import { DnsUdpSession } from './udp-dns'
 import { concatBytes, DownlinkPacer, normalizeWsMessage } from '../protocols/stream'
 import { canSwitchToBuiltinRelay } from './relay-guard'
@@ -469,7 +471,7 @@ function decodeEarlyData(headerValue: string | null): Uint8Array {
 export async function handleWebSocket(
   request: Request,
   mode: WsMode,
-  config: UserConfig,
+  config: InboundConfig,
   proxies: ProxyEndpoint[],
   ctx?: { waitUntil(promise: Promise<unknown>): void },
   diagnostics?: WsDiagnostics
@@ -907,6 +909,10 @@ export async function handleWebSocket(
       // 只有当前代的下行泵有权结束会话（旧泵在重拨后退出属于正常现象）；
       // 已经因流量熔断 / 客户端断开关闭过时也不再重复关。
       if (generation !== pumpGeneration || closed) return
+      if (config[binding] && downReadError) {
+        closeWith(1011, '固定出口传输失败')
+        return
+      }
       // 上游秒级 EOF / Reset：已发过上行却一个字节都没回，静默窗口
       // 根本没到就结束了。此时不能按正常结束收尸（close 1000 done），
       // 否则反代重拨永远没机会触发 —— 真机采样里 6 个目标有 2 个命中这条。
@@ -1006,7 +1012,8 @@ export async function handleWebSocket(
         [],
         `上行写入失败：${String(err)}`
       )
-      cleanup()
+      if (config[binding]) closeWith(1011, '固定出口写入失败')
+      else cleanup()
     }
   }
 
@@ -1182,7 +1189,13 @@ export async function handleWebSocket(
     //   2. 其余一律明确拒绝，并在 reason 里写清「只支持 DNS」——
     //      客户端把它显示在日志里，比一句「暂不支持」有用得多
     const udpCommand = mode === 'vless' ? VLESS_COMMAND_UDP : TROJAN_COMMAND_UDP
-    if (parsed.command === udpCommand) {
+    const exit = config[binding]
+    const udp = parsed.command === udpCommand
+    if (exit && (udp ? parsed.port !== 53 : parsed.command !== 1)) {
+      closeWith(1002, '固定出口仅支持 TCP 和 DNS/53')
+      return
+    }
+    if (udp && !exit) {
       // Trojan 的 UDP 帧格式（ATYP+ADDR+PORT+LEN+DATA）与 VLESS 不同，
       // DnsUdpSession 只有 VLESS 帧 framer —— 故 Trojan 仍不支持 UDP（P2 #17 评估后维持原状）。
       if (mode === 'vless' && config.udpDns === 'doh' && parsed.port === 53) {
@@ -1226,7 +1239,10 @@ export async function handleWebSocket(
     try {
       // DialOptions 统一由工厂装配（P1 #9）：时序参数来自配置层，
       // 4 个入站调用点不再各写一套。onFailure 是本路径特有的诊断收集。
-      dialed = await dial(
+      if (exit) {
+        dialed = await openExit(exit, udp ? '1.1.1.1' : parsed.hostname, parsed.port, config.dialConnectMs)
+        if (udp && mode === 'trojan') dialed = trojanDns(dialed)
+      } else dialed = await dial(
         buildDialOptions(
           config,
           { hostname: parsed.hostname, port: parsed.port },
@@ -1302,10 +1318,15 @@ export async function handleWebSocket(
         [],
         `上行首包写入失败：${String(err)}`
       )
+      if (exit) {
+        closeWith(1011, '固定出口写入失败')
+        return
+      }
       cleanup()
     }
 
-    ctx?.waitUntil(pumpDown())
+    if (exit && !ctx) void pumpDown()
+    else ctx?.waitUntil(pumpDown())
   }
 
   /**
@@ -1340,6 +1361,10 @@ export async function handleWebSocket(
     // 在「新入口也假活」时接着换入口。旧实现置 true 后永不复位，
     // 导致第二个假活反代永久静默挂起（本次修复的核心）。
     if (closed || redialStarted) return
+    if (config[binding]) {
+      closeWith(1011, '固定出口无响应')
+      return
+    }
     // target 理论上一定已解析（本函数只在 establish 成功后触发），
     // 这里仍做空判断，避免未来重构把调用点提前。
     const targetInfo = target

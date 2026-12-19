@@ -4,8 +4,6 @@
 
 # CFPilot
 
-本分支增加 [Mihomo 四路固定 SS 出口](docs/fixed-exits.md)，由本地客户端选择出口并自动切换前置。原订阅和云端代码不变。
-
 > Cloudflare 代理微内核 · 真连接优选面板 · 盲中继与云监测台 · 异地组网（+mesh）
 > AGPL-3.0 License · 控制面+数据面完全自研（无第三方内核依赖）
 

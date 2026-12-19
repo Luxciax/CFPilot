@@ -11,6 +11,10 @@
  * 它占产物体积 77%（250KB 里 193KB），且自带 `cloudflare:sockets` 静态 import。
  * 自研实现（`websocket-self.ts`）覆盖 VLESS-WS / Trojan-WS / XHTTP + 代理池 + 分级诊断。
  */
+import { PROBE_PATH, handleProbe } from '../exit-probe-rpc'
+import { probeExit } from '../exit-probe'
+import { getStore } from './shared'
+import { bindExit, binding } from '../fixed-exits'
 import type { Env, UserConfig } from '../types'
 import { handleEdgeProbe } from '../probe'
 import { handleWebSocket } from '../protocols/websocket-self'
@@ -136,6 +140,8 @@ export async function routeDataPlane(
   ctx?: { waitUntil(promise: Promise<unknown>): void }
 ): Promise<Response | null> {
   const url = new URL(request.url)
+
+  if (url.pathname === PROBE_PATH) return handleProbe(request, getStore(env), probeExit)
 
   if (url.pathname === '/__edge_probe') {
     return handleEdgeProbe(request)
@@ -290,30 +296,39 @@ export async function routeDataPlane(
     })
   }
 
+  // 配置路径可以自带 early data 查询串，路由只匹配 pathname。
+  const pathOnly = (path = '') => path.split(/[?#]/, 1)[0]!
+  const ws = url.pathname === pathOnly(config.wsPath)
+  const trojan = config.enableTrojan && url.pathname === pathOnly(config.trojanPath)
+  const xhttp = config.enableXhttp && isXhttpPath(url.pathname, pathOnly(config.xhttpPath))
+  if (!ws && !trojan && !xhttp) return null
+  const inbound = bindExit(url, config)
+  if (!inbound) return new Response(null, { status: 403 })
+  const proxies = () => inbound[binding] ? [] : collectProxies(config)
   const upgrade = request.headers.get('Upgrade')?.toLowerCase()
 
-  if (url.pathname === config.wsPath) {
+  if (ws) {
     if (upgrade !== 'websocket') {
       // 绝不向外暴露协议报错：明文 JSON（「该路径需要 WebSocket 升级」）
       // 是运行期最直接的代理指纹，爬虫一探就知道这里是代理入口。
       // 返回 null → 外层用 neutralPage(200) 伪装成普通静态站。
       return null
     }
-    return await handleWebSocket(request, 'vless', config, collectProxies(config), ctx)
+    return await handleWebSocket(request, 'vless', inbound, proxies(), ctx)
   }
 
-  if (config.enableTrojan && url.pathname === config.trojanPath) {
+  if (trojan) {
     if (upgrade !== 'websocket') {
       // 同上：入站路径的非 WS 访问一律静默，不暴露任何协议信息。
       return null
     }
-    return await handleWebSocket(request, 'trojan', config, collectProxies(config), ctx)
+    return await handleWebSocket(request, 'trojan', inbound, proxies(), ctx)
   }
 
-  if (config.enableXhttp && isXhttpPath(url.pathname, config.xhttpPath)) {
+  if (xhttp) {
     // 非法方法（如对 stream-one 的 GET）由 handleXhttp 返回 null，
     // 外层静默化为普通静态站，不暴露协议信息。
-    return await handleXhttp(request, config, collectProxies(config))
+    return await handleXhttp(request, { ...inbound, xhttpPath: pathOnly(config.xhttpPath) }, proxies())
   }
 
   return null

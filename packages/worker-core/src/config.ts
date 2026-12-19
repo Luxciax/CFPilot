@@ -419,6 +419,8 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
       merged.relayPool = bool(override.useBuiltinRelay ?? base.useBuiltinRelay, false)
         ? mergeLineList(DEFAULT_CONFIG.relayPool, String(value ?? ''))
         : String(value ?? '')
+    } else if (key === 'fixedExits') {
+      merged.fixedExits = value as UserConfig['fixedExits']
     } else if (key === 'udpDns') {
       ;(merged as unknown as Record<string, string>)[key] = normalizeUdpDns(String(value))
     } else {

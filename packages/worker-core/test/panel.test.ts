@@ -68,4 +68,16 @@ describe('面板配置字段接线', () => {
     // 旧文案「默认 0 = 不限制」必须已被替换：改默认值却留着旧提示会误导用户
     expect(html).not.toContain('默认 0 = 不限制')
   })
+
+  it('固定 Shadowsocks 出口管理：列表、解析、探测、保存全链路接线完整', () => {
+    expect(html).toContain('id="fixedExitList"')
+    expect(html).toContain('id="fixedExitEditor"')
+    expect(html).toContain('id="btnFeParse"')
+    expect(html).toContain('id="btnFeProbeDraft"')
+    expect(html).toContain('id="btnFeSave"')
+    expect(html).toContain('/api/v1/fixed-exits/parse')
+    expect(html).toContain('/api/v1/fixed-exits/probe')
+    expect(html).toContain('renderFixedExits(c.fixedExits')
+    expect(html).toContain('saveConfig({ fixedExits: nextList }')
+  })
 })

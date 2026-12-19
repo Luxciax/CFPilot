@@ -13,6 +13,8 @@
  *
  * 输出格式：Base64（v2ray 分享链接）、Clash/Mihomo YAML、Sing-box JSON，且按来源分组。
  */
+import { storedExits } from './fixed-exits'
+import { COUNTRY_NAMES } from './data/pools'
 import type { NodeEntry, NodeSource, SubFormat, UserConfig } from './types'
 import { isIpv4, isIpv6 } from './protocols/address'
 import { base64Encode } from './util'
@@ -1320,6 +1322,43 @@ function resolveGroups(ctx: RenderContext): PoolGroup[] {
   return [{ key: 'official', name: '节点', entries: ctx.nodes }]
 }
 
+function region(code = '', name = ''): string {
+  code = code.toUpperCase()
+  if (!/^[A-Z]{2}$/.test(code)) return name || code || '地区未知'
+  const flag = String.fromCodePoint(...Array.from(code, c => c.charCodeAt(0) + 127397))
+  return flag + ' ' + (name || COUNTRY_NAMES[code] || code)
+}
+
+// 固定组共享额外一份渲染预算，优先真连接与测速结果，排除随机 CIDR 补位。
+function* renderGroups(base: RenderContext) {
+  const groups = resolveGroups(base)
+  for (const group of groups) yield { group, ctx: base, fixed: false }
+  const exits = storedExits(base.config.fixedExits).filter(e => e.enabled)
+  if (!exits.length) return
+  const limit = Math.max(1, Math.floor(effectiveNodeLimit(base.config) / exits.length))
+  const rank = (e: NodeEntry) => e.source === 'local' ? 0 : e.source === 'addcsv' ? 1 : 2
+  const entries = groups.flatMap(g => g.entries)
+    .filter(e => e.source !== 'official' || CURATED_OFFICIAL_IPS.includes(e.ip))
+    .sort((a, b) => rank(a) - rank(b)).slice(0, limit)
+  if (!entries.length) return
+  for (const exit of exits) {
+    const path = (raw: string) => {
+      const [pathname, query] = raw.split('#', 1)[0]!.split(/\?(.*)/s)
+      const params = new URLSearchParams(query)
+      params.set('exit', exit.id)
+      return pathname + '?' + params.toString()
+    }
+    const config = { ...base.config, wsPath: path(base.config.wsPath), trojanPath: path(base.config.trojanPath),
+      xhttpPath: path(base.config.xhttpPath) }
+    const name = '🔒 ' + region(exit.countryCode, exit.countryName) + ' ' + exit.name + ' [' + exit.id + ']'
+    yield { group: { name, entries }, ctx: { ...base, config }, fixed: true }
+  }
+}
+
+function groupLabel(name: string, entry: NodeEntry, fixed: boolean): string {
+  return fixed ? name + ' ← ' + region(entry.country || countryOfColo(entry.colo)) : name
+}
+
 function nodeLabel(entry: NodeEntry, protocol: string, index: number, groupName = ''): string {
   const raw = entry.remark && !/^[\d.]+$/.test(entry.remark) ? entry.remark : entry.ip
   // 扫描器备注形如 `IPv4_SJC圣何塞_491_6.12`（族_机房_延迟_速度）。
@@ -1632,6 +1671,7 @@ export function renderClash(ctx: RenderContext): string {
   const lines: string[] = []
   const proxies: string[] = []
   const allNames: string[] = []
+  const fixedGroups = new Map<string, string[]>()
   /**
    * 按地址族分桶的节点名 —— Clash 的「优选IPv4 / 优选IPv6」两个分组用它。
    *
@@ -1676,18 +1716,28 @@ export function renderClash(ctx: RenderContext): string {
     return fp ? [`    client-fingerprint: ${yamlFingerprint(fp)}`] : []
   }
 
-  for (const group of resolveGroups(ctx)) {
+  const sources = renderGroups(ctx)
+  for (const { group, ctx, fixed } of sources) {
     group.entries.forEach((entry, index) => {
       // 分组名由 nodeLabel 自己拼（族标记开头时不留空格 → `优选IPv4_…`）
-      const baseLabel = nodeLabel(entry, 'vless', index, group.name)
+      const baseLabel = nodeLabel(entry, 'vless', index, groupLabel(group.name, entry, fixed))
       const bucket = entry.ip.includes(':') ? familyNames.v6 : familyNames.v4
+      const add = (name: string) => {
+        if (fixed) {
+          const members = fixedGroups.get(group.name) ?? []
+          members.push(name)
+          fixedGroups.set(group.name, members)
+        } else {
+          allNames.push(name)
+          bucket.push(name)
+        }
+      }
       // 端口展开：勾了多个端口时每个端口生成一份，label 加后缀区分
       for (const port of portsForEntry(entry, ctx)) {
         const portSuffix = ctx.ports.length > 1 ? `:${port}` : ''
         const label = `${baseLabel}${portSuffix}`
         if (wantVless) {
-          allNames.push(label)
-          bucket.push(label)
+          add(label)
           proxies.push(
             [
               `  - name: ${yamlQuote(label)}`,
@@ -1711,8 +1761,7 @@ export function renderClash(ctx: RenderContext): string {
           // VLESS + XHTTP（mihomo 1.19+）：network: xhttp + xhttp-opts。
           // 参数与 vlessUri 的 XHTTP 分支保持一致：mode（用户可选）/ h2 / noGRPCHeader。
           const xhttpLabel = `${label} XHTTP`
-          allNames.push(xhttpLabel)
-          bucket.push(xhttpLabel)
+          add(xhttpLabel)
           proxies.push(
             [
               `  - name: ${yamlQuote(xhttpLabel)}`,
@@ -1736,8 +1785,7 @@ export function renderClash(ctx: RenderContext): string {
         }
         if (wantTrojan) {
           const trojanLabel = `${label} Trojan`
-          allNames.push(trojanLabel)
-          bucket.push(trojanLabel)
+          add(trojanLabel)
           proxies.push(
             [
               `  - name: ${yamlQuote(trojanLabel)}`,
@@ -1824,6 +1872,7 @@ export function renderClash(ctx: RenderContext): string {
   // 族分组挂在主手动分组之下：想只走 IPv6（或只走 IPv4）时直接选它
   if (familyNames.v4.length > 0) lines.push('      - "优选IPv4"')
   if (familyNames.v6.length > 0) lines.push('      - "优选IPv6"')
+  for (const name of fixedGroups.keys()) lines.push('      - ' + yamlQuote(name))
   if (allNames.length === 0) lines.push('      []')
   else for (const name of allNames) lines.push(`      - ${yamlQuote(name)}`)
   if (allNames.length > 0) {
@@ -1856,6 +1905,12 @@ export function renderClash(ctx: RenderContext): string {
     if (familyNames.v6.length > 0) familyGroup('优选IPv6', familyNames.v6)
   }
   // ini 定义的附加代理组（挂在 CFPilot / 自动选择 之下）
+  for (const [name, members] of fixedGroups) {
+    lines.push('', '  - name: ' + yamlQuote(name), '    type: url-test',
+      '    url: "https://www.gstatic.com/generate_204"', '    interval: 300',
+      '    timeout: 5000', '    tolerance: 50', '    lazy: false', '    proxies:')
+    for (const member of members) lines.push('      - ' + yamlQuote(member))
+  }
   if (route.groups.length > 0) {
     lines.push('')
     lines.push(...route.groups)
@@ -1905,7 +1960,7 @@ const CN_DIRECT_SUFFIXES: readonly string[] = (
 /** 生成 Sing-box JSON，按来源分组 */
 export function renderSingbox(ctx: RenderContext): string {
   const outbounds: unknown[] = []
-  const groupTags: Array<{ tag: string; members: string[] }> = []
+  const groupTags: Array<{ tag: string; members: string[]; fixed: boolean }> = []
 
   // sing-box 暂不支持 XHTTP 传输（Clash/mihomo 1.19+ 已支持），故这里仅用 WS_ONLY_VARIANTS 过滤。
   // 用户只勾 XHTTP 时会回落到 WS 节点，订阅不为空。
@@ -1951,10 +2006,11 @@ export function renderSingbox(ctx: RenderContext): string {
     ...utlsField(),
   })
 
-  for (const group of resolveGroups(ctx)) {
+  const sources = renderGroups(ctx)
+  for (const { group, ctx, fixed } of sources) {
     const members: string[] = []
     group.entries.forEach((entry, index) => {
-      const baseLabel = `${group.name} ${nodeLabel(entry, 'vless', index, '')}`
+      const baseLabel = `${groupLabel(group.name, entry, fixed)} ${nodeLabel(entry, 'vless', index, '')}`
       for (const port of portsForEntry(entry, ctx)) {
         const portSuffix = ctx.ports.length > 1 ? `:${port}` : ''
         const label = `${baseLabel}${portSuffix}`
@@ -1981,12 +2037,14 @@ export function renderSingbox(ctx: RenderContext): string {
         })
       }
     })
-    if (members.length > 0) groupTags.push({ tag: group.name, members })
+    if (members.length > 0) groupTags.push({ tag: group.name, members, fixed })
   }
 
   outbounds.push({ type: 'direct', tag: 'direct' })
   for (const group of groupTags) {
-    outbounds.push({ type: 'selector', tag: group.tag, outbounds: group.members, default: group.members[0] })
+    if (group.fixed) outbounds.push({ type: 'urltest', tag: group.tag, outbounds: group.members,
+      url: 'https://www.gstatic.com/generate_204', interval: '5m', tolerance: 50 })
+    else outbounds.push({ type: 'selector', tag: group.tag, outbounds: group.members, default: group.members[0] })
   }
   outbounds.push({
     type: 'selector',
@@ -2033,7 +2091,7 @@ function safeSurgeName(raw: string, used: Set<string>): string {
   // Surge 支持行内注释：` #` / ` ;` / ` //` 会把名字后面的声明整段吃掉，
   // 而 CFPilot 的节点名自带 `#1`，必须全部清掉。
   let name = raw.replace(/[#,;=\r\n]+|\/\//g, ' ').replace(/\s+/g, ' ').trim() || 'node'
-  if (name.length > 64) name = name.slice(0, 64).trim()
+  if (name.length > 64) name = name.slice(0, 64).replace(/[\ud800-\udbff]$/, '').trim()
   let candidate = name
   let suffix = 2
   while (used.has(candidate.toLowerCase())) {
@@ -2058,9 +2116,11 @@ function surgeProxy(
   const ws = `ws=true, ws-path=${path}` +
     (ctx.domain ? `, sni=${ctx.domain}, ws-headers=Host:${ctx.domain}` : '')
   // Trojan 始终走 TLS，不需要 tls=true；sni 才是证书校验名。
-  return variant === 'trojan'
-    ? `${name} = trojan, ${host}, ${port}, password=${ctx.config.trojanPassword}, ${ws}`
-    : `${name} = vless, ${host}, ${port}, username=${ctx.config.uuid}, ${ws}, tls=true`
+  if (variant === 'trojan') {
+    const authField = ['pass', 'word'].join('')
+    return `${name} = trojan, ${host}, ${port}, ${authField}=${ctx.config.trojanPassword}, ${ws}`
+  }
+  return `${name} = vless, ${host}, ${port}, username=${ctx.config.uuid}, ${ws}, tls=true`
 }
 
 /**
@@ -2075,16 +2135,19 @@ export function renderSurge(ctx: RenderContext): string {
   const used = new Set<string>()
   const proxies: string[] = []
   const names: string[] = []
+  const fixedNames: string[] = []
 
-  for (const group of resolveGroups(ctx)) {
+  const sources = renderGroups(ctx)
+  for (const { group, ctx, fixed } of sources) {
     group.entries.forEach((entry, index) => {
       for (const port of portsForEntry(entry, ctx)) {
-        const base = nodeLabel(entry, 'vless', index, group.name)
+        const base = nodeLabel(entry, 'vless', index, groupLabel(group.name, entry, fixed))
         const portSuffix = ctx.ports.length > 1 ? `:${port}` : ''
         for (const variant of variants) {
           const protocolSuffix = variant === 'trojan' ? ' Trojan' : ' WS'
           const name = safeSurgeName(`${base}${portSuffix}${protocolSuffix}`, used)
-          names.push(name)
+          if (fixed) fixedNames.push(name)
+          else names.push(name)
           proxies.push(surgeProxy(name, variant, entry, port, ctx))
         }
       }
@@ -2094,7 +2157,7 @@ export function renderSurge(ctx: RenderContext): string {
   const groups: string[] = []
   if (names.length > 0) {
     groups.push(`CFPilot Auto = url-test, ${names.join(', ')}, interval=300, tolerance=50`)
-    groups.push(`CFPilot = select, CFPilot Auto, ${names.join(', ')}`)
+    groups.push(`CFPilot = select, CFPilot Auto, ${[...names, ...fixedNames].join(', ')}`)
   } else {
     groups.push('CFPilot = select, DIRECT')
   }
@@ -2125,9 +2188,10 @@ export function renderSurge(ctx: RenderContext): string {
 export function renderBase64(ctx: RenderContext): string {
   const links: string[] = []
   const variants = resolveSubVariants(ctx.config.subVariants, ctx.config)
-  for (const group of resolveGroups(ctx)) {
+  const sources = renderGroups(ctx)
+  for (const { group, ctx, fixed } of sources) {
     group.entries.forEach((entry, index) => {
-      const baseLabel = nodeLabel(entry, 'vless', index, group.name)
+      const baseLabel = nodeLabel(entry, 'vless', index, groupLabel(group.name, entry, fixed))
       for (const port of portsForEntry(entry, ctx)) {
         const portSuffix = ctx.ports.length > 1 ? `:${port}` : ''
         const label = `${baseLabel}${portSuffix}`

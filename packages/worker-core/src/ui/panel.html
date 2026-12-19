@@ -295,6 +295,39 @@
   .step-num { display: inline-block; width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 6px; background: var(--primary-glow); color: #35CBD9; font-weight: 700; font-size: 12px; margin-bottom: 8px; }
   .step-card h4 { margin: 0 0 4px; font-size: 13.5px; }
   .step-card p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+
+  /* === Fixed Shadowsocks Exits === */
+  .fe-list { display: grid; gap: 10px; margin-bottom: 12px; }
+  .fe-empty {
+    border: 1px dashed var(--border); border-radius: var(--radius-md);
+    padding: 20px 16px; text-align: center; color: var(--text-secondary); font-size: 12.5px;
+    background: rgba(255,255,255,0.015);
+  }
+  .fe-item {
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    padding: 13px 15px; background: rgba(255,255,255,0.02);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    transition: border-color .15s, background .15s, opacity .15s;
+  }
+  .fe-item.on { border-color: rgba(18, 183, 199, 0.36); background: rgba(18, 183, 199, 0.04); }
+  .fe-item.off { opacity: .68; }
+  .fe-main { flex: 1; min-width: 220px; }
+  .fe-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
+  .fe-meta { margin-top: 5px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--text-secondary); font-size: 12px; }
+  .fe-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .fe-probe { margin-top: 6px; font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .fe-editor {
+    margin-top: 14px; padding: 16px; border: 1px solid rgba(18, 183, 199, 0.38);
+    border-radius: var(--radius-md); background: rgba(11, 17, 30, 0.72);
+  }
+  .fe-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .fe-editor-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .fe-parse-row { display: flex; gap: 8px; align-items: stretch; }
+  .fe-parse-row input { flex: 1; }
+  .tag.ok { color: var(--ok); background: var(--ok-bg); border-color: rgba(16,185,129,.35); }
+  .tag.warn { color: var(--warn); background: var(--warn-bg); border-color: rgba(245,158,11,.35); }
+  .tag.err { color: #fca5a5; background: var(--err-bg); border-color: rgba(239,68,68,.38); }
+  .tag.muted { color: var(--text-secondary); background: rgba(255,255,255,0.03); border-color: var(--border); }
 </style>
 </head>
 <body>
@@ -750,6 +783,112 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
   <!-- Tab 6: 出站与高级 -->
   <section class="tab-page hidden" id="tab-advanced">
     <div class="card">
+      <div class="card-head">
+        <h2><span class="dot"></span>固定 Shadowsocks 落地出口（单实例多路独立）</h2>
+        <div class="row">
+          <span class="pill" id="feSummaryPill">共 0 条</span>
+          <button class="primary sm" id="btnFeAdd">+ 新增固定出口</button>
+        </div>
+      </div>
+      <p class="hint">
+        每个已启用出口会在订阅中生成带出口国家与前置国家的独立节点及 <code>url-test</code> 策略组：前置入口失效自动切换，固定出口故障严格断开（不回退直连、反代池或其他出口），普通节点不受影响。密码仅存服务端 KV，界面和导出已脱敏且不下发到订阅。
+      </p>
+
+      <div id="fixedExitList" class="fe-list"></div>
+
+      <div id="fixedExitEditor" class="fe-editor hidden">
+        <div class="fe-editor-head">
+          <h3 id="feEditorTitle">新增固定出口</h3>
+          <button class="ghost sm" id="btnFeClose">收起</button>
+        </div>
+
+        <div class="field">
+          <label for="feLinkInput">快速粘贴 Shadowsocks 链接（SIP002 <code>ss://...</code>，可选）</label>
+          <div class="fe-parse-row">
+            <input id="feLinkInput" class="mono" type="text" autocomplete="off" placeholder="ss://base64(method:password)@host:port#RN" />
+            <button class="ghost" id="btnFeParse" type="button">解析填充</button>
+          </div>
+          <p class="tip" id="feLinkHint">支持 <code>chacha20-ietf-poly1305</code>、<code>aes-256-gcm</code>、<code>aes-128-gcm</code>。原始链接仅暂存在当前页面内存，保存后自动清除。</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="feId">出口 ID（路由标识）</label>
+            <input id="feId" class="mono" placeholder="例如 rn、ccs、frankfurt" />
+            <p class="tip">小写字母、数字、<code>_</code> 或 <code>-</code>，用于节点路径 <code>?exit=ID</code>。</p>
+          </div>
+          <div class="field">
+            <label for="feName">显示名称</label>
+            <input id="feName" placeholder="例如 RN、Frankfurt、Turkey" />
+            <p class="tip">展示在订阅节点和策略组名称中。</p>
+          </div>
+          <div class="field">
+            <label for="feMethod">加密算法</label>
+            <select id="feMethod">
+              <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
+              <option value="aes-256-gcm">aes-256-gcm</option>
+              <option value="aes-128-gcm">aes-128-gcm</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="feServer">服务器地址（IP 或域名）</label>
+            <input id="feServer" class="mono" placeholder="198.51.100.10" />
+          </div>
+          <div class="field">
+            <label for="fePort">端口</label>
+            <input id="fePort" class="mono" type="number" min="1" max="65535" step="1" placeholder="8388" />
+          </div>
+          <div class="field">
+            <label for="fePassword">密码</label>
+            <input id="fePassword" class="mono" type="password" autocomplete="new-password" placeholder="新建必填；编辑留空保留原密码" />
+            <p class="tip" id="fePasswordHint">修改服务器、端口或算法时需重新输入密码或重新解析链接。</p>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="feCountryCode">出口国家代码（ISO 2 位）</label>
+            <input id="feCountryCode" class="mono" maxlength="2" list="feCountryList" placeholder="例如 US / DE / TR" />
+            <datalist id="feCountryList">
+              <option value="US">美国</option><option value="DE">德国</option><option value="TR">土耳其</option>
+              <option value="JP">日本</option><option value="SG">新加坡</option><option value="HK">香港</option>
+              <option value="TW">台湾</option><option value="GB">英国</option><option value="NL">荷兰</option>
+              <option value="FR">法国</option><option value="KR">韩国</option><option value="CA">加拿大</option>
+              <option value="AU">澳大利亚</option>
+            </datalist>
+            <p class="tip">用于生成国旗前缀，也可点击下方探测自动识别。</p>
+          </div>
+          <div class="field">
+            <label for="feCountryName">出口国家名称</label>
+            <input id="feCountryName" placeholder="例如 美国、德国、土耳其" />
+            <p class="tip">留空时按国家代码自动展示或仅显示出口名称。</p>
+          </div>
+          <div class="field">
+            <label>状态</label>
+            <div class="switch-box" style="margin:0;padding:8px 12px">
+              <div class="sw-info">
+                <label class="sw-title" for="feEnabled" style="margin:0">启用此固定出口</label>
+                <div class="sw-desc">禁用后不下发订阅且拒绝该出口连接</div>
+              </div>
+              <input type="checkbox" id="feEnabled" checked />
+            </div>
+          </div>
+        </div>
+
+        <div id="feProbeBanner" class="warn hidden" style="margin-top:4px"></div>
+
+        <div class="row end" style="margin-top:12px">
+          <button class="ghost" id="btnFeProbeDraft" type="button">🔍 探测连通性与国家</button>
+          <button class="ghost" id="btnFeCancel" type="button">取消</button>
+          <button class="primary" id="btnFeSave" type="button">保存此固定出口</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
       <h2><span class="dot"></span>出站路由、链式代理与抗封锁策略</h2>
       <p class="hint">
         配置 SOCKS5 / HTTP(S) 代理或反代池可解除 Cloudflare 禁止连回自家网段的限制，并改善出站 IP 纯净度。
@@ -994,6 +1133,11 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
   body.light .tip { background: rgba(12, 140, 153, 0.06); }
   body.light .toast { background: #ffffff; border-color: rgba(15, 23, 42, 0.12); color: var(--text-main); }
   body.light .tag { border-color: var(--border); }
+  body.light .tag.err { color: var(--err); }
+  body.light .fe-item,
+  body.light .fe-empty { background: rgba(15, 23, 42, 0.02); }
+  body.light .fe-item.on { background: rgba(12, 140, 153, 0.06); border-color: rgba(12, 140, 153, 0.36); }
+  body.light .fe-editor { background: #f8fafc; border-color: rgba(12, 140, 153, 0.38); }
 </style>
 <script>
 /* ===== 主题切换：右上角色盘按钮，选择持久化到 localStorage ===== */
@@ -1323,6 +1467,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     $('officialCount').value = c.officialCount || 20;
     $('domainCount').value = c.domainCount || 10;
     syncSourceCards();
+    renderFixedExits(c.fixedExits || []);
     captureAdvancedBaseline();
   }
 
@@ -1926,8 +2071,386 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
 
     $('btnRefreshSub').addEventListener('click', function () { refreshSubToken(); loadNodes(); toast('订阅链接与节点已刷新'); });
 
+    // ---- 固定 Shadowsocks 落地出口管理 ----
+    initFixedExitsUi();
+
     Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (btn) {
       btn.addEventListener('click', function () { copy($(btn.getAttribute('data-copy')).value); });
+    });
+  }
+
+  // === [Module: Fixed Shadowsocks Exits UI] ===
+  var FE_COUNTRIES = {
+    US: '美国', DE: '德国', TR: '土耳其', JP: '日本', SG: '新加坡', HK: '香港', TW: '台湾',
+    GB: '英国', NL: '荷兰', FR: '法国', KR: '韩国', CA: '加拿大', AU: '澳大利亚', RU: '俄罗斯',
+    CH: '瑞士', SE: '瑞典', NO: '挪威', FI: '芬兰', IT: '意大利', ES: '西班牙', PL: '波兰',
+    IN: '印度', BR: '巴西', MY: '马来西亚', TH: '泰国', VN: '越南', PH: '菲律宾', ID: '印度尼西亚'
+  };
+  var feState = {
+    editingId: null,
+    draftLink: '',
+    draftParsedMeta: null,
+    probes: {}
+  };
+
+  function feFlag(code) {
+    var c = String(code || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(c)) return '';
+    return String.fromCodePoint(0x1F1E6 + c.charCodeAt(0) - 65, 0x1F1E6 + c.charCodeAt(1) - 65);
+  }
+
+  function feSlugify(raw, existing) {
+    var base = String(raw || '').toLowerCase()
+      .replace(/shadowsocks/g, '')
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^[^a-z0-9]+|[-_]+$/g, '')
+      .slice(0, 36);
+    if (!base) base = 'exit';
+    var used = {};
+    (existing || []).forEach(function (e) { used[e.id] = true; });
+    if (!used[base]) return base;
+    for (var i = 2; i < 100; i++) {
+      var cand = (base.slice(0, 42) + '-' + i);
+      if (!used[cand]) return cand;
+    }
+    return base.slice(0, 40) + '-' + Date.now().toString(36).slice(-5);
+  }
+
+  function feListCurrent() {
+    return (state.config && Array.isArray(state.config.fixedExits)) ? state.config.fixedExits : [];
+  }
+
+  function feToWriteItem(item) {
+    var out = {
+      id: item.id,
+      name: item.name,
+      server: item.server,
+      port: Number(item.port),
+      method: item.method,
+      enabled: !!item.enabled
+    };
+    if (item.countryCode) out.countryCode = item.countryCode;
+    if (item.countryName) out.countryName = item.countryName;
+    return out;
+  }
+
+  function feProbeBadgeHtml(p) {
+    if (!p) return '';
+    if (p.loading) return '<span class="tag muted">探测中…</span>';
+    if (p.status === 'ok') {
+      var f = feFlag(p.countryCode);
+      var loc = [f, p.countryName || p.countryCode].filter(Boolean).join(' ');
+      return '<span class="tag ok">✓ 连通 ' + esc(p.latencyMs) + 'ms' + (loc ? ' · ' + esc(loc) : '') + '</span>';
+    }
+    if (p.status === 'country_unknown') {
+      return '<span class="tag warn">⚠ 连通 ' + esc(p.latencyMs) + 'ms · 国家未识别</span>';
+    }
+    if (p.status === 'unavailable') {
+      return '<span class="tag warn">⚠ 探测通道不可用（检查双端版本与 DATA_HOST）</span>';
+    }
+    return '<span class="tag err">✕ 探测失败' + (p.error ? '：' + esc(p.error) : '') + '</span>';
+  }
+
+  function renderFixedExits(list) {
+    var box = $('fixedExitList');
+    var pill = $('feSummaryPill');
+    if (!box) return;
+    list = Array.isArray(list) ? list : [];
+    var enabledCount = list.filter(function (e) { return e && e.enabled; }).length;
+    if (pill) pill.textContent = '已启用 ' + enabledCount + ' / 共 ' + list.length + ' 条';
+    if (!list.length) {
+      box.innerHTML = '<div class="fe-empty">尚未配置固定 Shadowsocks 出口。点击右上角「+ 新增固定出口」，粘贴 <code>ss://...</code> 链接即可快速添加。</div>';
+      return;
+    }
+    box.innerHTML = list.map(function (e) {
+      var flag = feFlag(e.countryCode);
+      var countryTxt = [flag, e.countryName || (e.countryCode ? (FE_COUNTRIES[e.countryCode] || e.countryCode) : '')].filter(Boolean).join(' ');
+      var probe = feState.probes[e.id];
+      var canBackfill = probe && probe.status === 'ok' && probe.countryCode &&
+        (probe.countryCode !== (e.countryCode || '') || (probe.countryName && probe.countryName !== (e.countryName || '')));
+      return '<div class="fe-item ' + (e.enabled ? 'on' : 'off') + '" data-fe-id="' + esc(e.id) + '">' +
+        '<div class="fe-main">' +
+          '<div class="fe-title">' +
+            (flag ? '<span>' + esc(flag) + '</span>' : '') +
+            '<span>' + esc(e.name) + '</span>' +
+            '<code class="inline">' + esc(e.id) + '</code>' +
+            (e.enabled ? '<span class="tag ok">已启用</span>' : '<span class="tag muted">已禁用</span>') +
+            (e.hasPassword ? '<span class="tag domain">🔒 密码已存</span>' : '') +
+          '</div>' +
+          '<div class="fe-meta">' +
+            '<span class="mono">' + esc(hostTxt(e.server) + ':' + e.port) + '</span>' +
+            '<span class="mono">' + esc(e.method) + '</span>' +
+            '<span>' + (countryTxt ? esc(countryTxt) : '国家未设置') + '</span>' +
+          '</div>' +
+          (probe ? '<div class="fe-probe">' + feProbeBadgeHtml(probe) +
+            (canBackfill ? ' <button class="ghost sm" type="button" data-fe-action="backfill" data-fe-id="' + esc(e.id) + '">回填国家并保存</button>' : '') +
+          '</div>' : '') +
+        '</div>' +
+        '<div class="fe-actions">' +
+          '<button class="ghost sm" type="button" data-fe-action="probe" data-fe-id="' + esc(e.id) + '"' + (probe && probe.loading ? ' disabled' : '') + '>探测</button>' +
+          '<button class="ghost sm" type="button" data-fe-action="toggle" data-fe-id="' + esc(e.id) + '">' + (e.enabled ? '禁用' : '启用') + '</button>' +
+          '<button class="ghost sm" type="button" data-fe-action="edit" data-fe-id="' + esc(e.id) + '">编辑</button>' +
+          '<button class="danger sm" type="button" data-fe-action="delete" data-fe-id="' + esc(e.id) + '">删除</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function feShowBanner(text, kind) {
+    var el = $('feProbeBanner');
+    if (!el) return;
+    if (!text) { el.classList.add('hidden'); el.textContent = ''; return; }
+    el.className = 'warn' + (kind === 'err' ? ' err' : '');
+    el.textContent = text;
+  }
+
+  function feOpenEditor(item) {
+    feState.editingId = item ? item.id : null;
+    feState.draftLink = '';
+    feState.draftParsedMeta = null;
+    $('feEditorTitle').textContent = item ? ('编辑固定出口：' + item.name) : '新增固定出口';
+    $('feLinkInput').value = '';
+    $('feId').value = item ? item.id : '';
+    $('feId').disabled = !!item;
+    $('feName').value = item ? item.name : '';
+    $('feServer').value = item ? item.server : '';
+    $('fePort').value = item ? String(item.port) : '8388';
+    $('feMethod').value = item ? item.method : 'chacha20-ietf-poly1305';
+    $('fePassword').value = '';
+    $('fePassword').placeholder = item ? '留空保留原密码；修改地址/端口/算法时需重填' : '新建必填，或通过上方粘贴 ss:// 链接自动提取';
+    $('feCountryCode').value = item && item.countryCode ? item.countryCode : '';
+    $('feCountryName').value = item && item.countryName ? item.countryName : '';
+    $('feEnabled').checked = item ? !!item.enabled : true;
+    feShowBanner('', '');
+    $('fixedExitEditor').classList.remove('hidden');
+    if (!item) $('feLinkInput').focus();
+  }
+
+  function feCloseEditor() {
+    feState.editingId = null;
+    feState.draftLink = '';
+    feState.draftParsedMeta = null;
+    $('feLinkInput').value = '';
+    $('fePassword').value = '';
+    feShowBanner('', '');
+    $('fixedExitEditor').classList.add('hidden');
+  }
+
+  function feBuildDraftWrite() {
+    var id = $('feId').value.trim().toLowerCase();
+    var name = $('feName').value.trim();
+    var server = $('feServer').value.trim();
+    var port = Number($('fePort').value.trim());
+    var method = $('feMethod').value;
+    var pwd = $('fePassword').value;
+    var countryCode = $('feCountryCode').value.trim().toUpperCase();
+    var countryName = $('feCountryName').value.trim();
+    var enabled = $('feEnabled').checked;
+    if (!id) throw new Error('请填写出口 ID（例如 rn、ccs）');
+    if (!name) throw new Error('请填写显示名称');
+
+    var useLink = !!feState.draftLink && !pwd && feState.draftParsedMeta &&
+      feState.draftParsedMeta.server === server &&
+      feState.draftParsedMeta.port === port &&
+      feState.draftParsedMeta.method === method;
+
+    var payload;
+    if (useLink) {
+      payload = { id: id, name: name, enabled: enabled, link: feState.draftLink };
+    } else {
+      if (!server) throw new Error('请填写服务器地址');
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须为 1–65535 的整数');
+      payload = { id: id, name: name, server: server, port: port, method: method, enabled: enabled };
+      if (pwd) payload['password'] = pwd;
+    }
+    if (countryCode) payload.countryCode = countryCode;
+    if (countryName) payload.countryName = countryName;
+    return payload;
+  }
+
+  function feSaveList(nextList, okMsg) {
+    return saveConfig({ fixedExits: nextList }, okMsg);
+  }
+
+  function initFixedExitsUi() {
+    if (!$('btnFeAdd')) return;
+
+    $('btnFeAdd').addEventListener('click', function () { feOpenEditor(null); });
+    $('btnFeClose').addEventListener('click', feCloseEditor);
+    $('btnFeCancel').addEventListener('click', feCloseEditor);
+
+    $('feCountryCode').addEventListener('change', function () {
+      var code = $('feCountryCode').value.trim().toUpperCase();
+      $('feCountryCode').value = code;
+      if (code && FE_COUNTRIES[code] && !$('feCountryName').value.trim()) {
+        $('feCountryName').value = FE_COUNTRIES[code];
+      }
+    });
+
+    ['feServer', 'fePort', 'feMethod', 'fePassword'].forEach(function (fieldId) {
+      $(fieldId).addEventListener('input', function () {
+        if (feState.draftLink && fieldId === 'fePassword' && $('fePassword').value) {
+          feState.draftLink = '';
+          feState.draftParsedMeta = null;
+        }
+      });
+    });
+
+    $('btnFeParse').addEventListener('click', function () {
+      var link = $('feLinkInput').value.trim();
+      if (!link) { toast('请先粘贴 ss:// 链接', true); return; }
+      var existing = feListCurrent();
+      var hashPos = link.indexOf('#');
+      var remark = '';
+      if (hashPos >= 0) {
+        try { remark = decodeURIComponent(link.slice(hashPos + 1).trim()); } catch (e) { remark = link.slice(hashPos + 1).trim(); }
+      }
+      var curId = $('feId').value.trim().toLowerCase();
+      var reqId = feState.editingId || curId || feSlugify(remark, existing);
+      var btn = $('btnFeParse');
+      btn.disabled = true;
+      api('/api/v1/fixed-exits/parse', {
+        method: 'POST',
+        body: JSON.stringify({ exit: { id: reqId, enabled: $('feEnabled').checked, link: link } })
+      }).then(function (r) {
+        var ex = r.exit;
+        feState.draftLink = link;
+        feState.draftParsedMeta = { server: ex.server, port: ex.port, method: ex.method };
+        if (!feState.editingId) $('feId').value = ex.id;
+        if (!$('feName').value.trim() || !feState.editingId) $('feName').value = ex.name || ex.id;
+        $('feServer').value = ex.server;
+        $('fePort').value = String(ex.port);
+        $('feMethod').value = ex.method;
+        $('fePassword').value = '';
+        $('fePassword').placeholder = '已从 ss:// 链接提取密码（暂存内存，保存后自动清除）';
+        $('feLinkInput').value = '';
+        feShowBanner('✓ 已解析链接：' + hostTxt(ex.server) + ':' + ex.port + '（' + ex.method + '），可点击「探测连通性与国家」验证并自动识别国家。', '');
+        toast('已解析 Shadowsocks 链接');
+      }).catch(function (e) {
+        feShowBanner('解析失败：' + e.message, 'err');
+        toast(e.message, true);
+      }).finally(function () { btn.disabled = false; });
+    });
+
+    $('btnFeProbeDraft').addEventListener('click', function () {
+      var draft;
+      try { draft = feBuildDraftWrite(); } catch (e) { toast(e.message, true); return; }
+      var btn = $('btnFeProbeDraft');
+      btn.disabled = true;
+      feShowBanner('正在通过指定 SS 隧道探测连通性与出口国家…', '');
+      api('/api/v1/fixed-exits/probe', {
+        method: 'POST',
+        body: JSON.stringify({ exit: draft })
+      }).then(function (r) {
+        if (r.status === 'ok') {
+          if (r.countryCode) $('feCountryCode').value = r.countryCode;
+          if (r.countryName) $('feCountryName').value = r.countryName;
+          var loc = [feFlag(r.countryCode), r.countryName || r.countryCode].filter(Boolean).join(' ');
+          feShowBanner('✓ 探测连通（耗时 ' + r.latencyMs + 'ms），已自动回填出口国家：' + (loc || '未知') + '。记得点击「保存此固定出口」。', '');
+          toast('探测成功：' + (loc || '已连通'));
+        } else if (r.status === 'country_unknown') {
+          feShowBanner('⚠ 隧道已连通（' + r.latencyMs + 'ms），但未能自动识别国家，请手动填写国家代码和名称。', '');
+          toast('已连通，请手动补充国家');
+        } else if (r.status === 'unavailable') {
+          feShowBanner('⚠ 数据面探测通道暂不可用，请确认控制面与数据面均已更新且配置了 DATA_HOST 与共享 KV（仍可先保存配置）。', '');
+          toast('探测通道暂不可用', true);
+        } else {
+          feShowBanner('✕ 探测失败：无法通过该 SS 出口建立有效连接（请检查地址、端口、算法、密码及防火墙；仍可先保存配置）。', 'err');
+          toast('SS 出口探测失败', true);
+        }
+      }).catch(function (e) {
+        feShowBanner('探测请求失败：' + e.message, 'err');
+        toast(e.message, true);
+      }).finally(function () { btn.disabled = false; });
+    });
+
+    $('btnFeSave').addEventListener('click', function () {
+      var draft;
+      try { draft = feBuildDraftWrite(); } catch (e) { toast(e.message, true); return; }
+      var current = feListCurrent();
+      var nextList;
+      if (feState.editingId) {
+        nextList = current.map(function (item) {
+          return item.id === feState.editingId ? draft : feToWriteItem(item);
+        });
+      } else {
+        if (current.some(function (item) { return item.id === draft.id; })) {
+          toast('出口 ID「' + draft.id + '」已存在，请更换', true);
+          return;
+        }
+        nextList = current.map(feToWriteItem).concat([draft]);
+      }
+      var btn = $('btnFeSave');
+      btn.disabled = true;
+      feSaveList(nextList, feState.editingId ? '固定出口已更新' : '固定出口已添加')
+        .then(function () { feCloseEditor(); })
+        .catch(function () {})
+        .finally(function () { btn.disabled = false; });
+    });
+
+    $('fixedExitList').addEventListener('click', function (ev) {
+      var btn = ev.target.closest('button[data-fe-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-fe-action');
+      var id = btn.getAttribute('data-fe-id');
+      var current = feListCurrent();
+      var target = current.find(function (e) { return e.id === id; });
+      if (!target) return;
+
+      if (action === 'edit') {
+        feOpenEditor(target);
+        return;
+      }
+      if (action === 'toggle') {
+        var next = current.map(function (e) {
+          var w = feToWriteItem(e);
+          if (e.id === id) w.enabled = !e.enabled;
+          return w;
+        });
+        feSaveList(next, target.enabled ? ('已禁用固定出口：' + target.name) : ('已启用固定出口：' + target.name)).catch(function () {});
+        return;
+      }
+      if (action === 'delete') {
+        if (!confirm('确定删除固定出口「' + target.name + ' (' + target.id + ')」？删除后对应订阅节点将移除且连接将被拒绝。')) return;
+        var filtered = current.filter(function (e) { return e.id !== id; }).map(feToWriteItem);
+        feSaveList(filtered, '已删除固定出口：' + target.name).then(function () {
+          delete feState.probes[id];
+          if (feState.editingId === id) feCloseEditor();
+        }).catch(function () {});
+        return;
+      }
+      if (action === 'probe') {
+        feState.probes[id] = { loading: true };
+        renderFixedExits(current);
+        api('/api/v1/fixed-exits/probe', { method: 'POST', body: JSON.stringify({ id: id }) })
+          .then(function (r) {
+            feState.probes[id] = r;
+            renderFixedExits(feListCurrent());
+            if (r.status === 'ok') toast('✓ ' + target.name + ' 探测连通（' + r.latencyMs + 'ms）');
+            else if (r.status === 'country_unknown') toast(target.name + ' 已连通，国家未识别');
+            else if (r.status === 'unavailable') toast('数据面探测通道暂不可用', true);
+            else toast(target.name + ' 探测失败', true);
+          })
+          .catch(function (e) {
+            feState.probes[id] = { status: 'failed', error: e.message };
+            renderFixedExits(feListCurrent());
+            toast(e.message, true);
+          });
+        return;
+      }
+      if (action === 'backfill') {
+        var p = feState.probes[id];
+        if (!p || p.status !== 'ok' || !p.countryCode) return;
+        var updated = current.map(function (e) {
+          var w = feToWriteItem(e);
+          if (e.id === id) {
+            w.countryCode = p.countryCode;
+            if (p.countryName) w.countryName = p.countryName;
+          }
+          return w;
+        });
+        feSaveList(updated, '已回填国家并保存：' + target.name).catch(function () {});
+      }
     });
   }
 
